@@ -23,6 +23,18 @@ const STALE_AFTER: f64 = 7200.0;
 const MAX_SESSIONS: usize = 100;
 const MAX_TIMELINE: usize = 200;
 const MAX_RAW: usize = 50;
+/// Un evento crudo más grande que esto se guarda resumido en `/debug`.
+const MAX_RAW_BYTES: usize = 32 * 1024;
+/// Topes al leer un evento: caracteres por texto, elementos por lista u
+/// objeto y anidamiento. Un evento real queda muy por debajo.
+const MAX_FIELD: usize = 2000;
+const MAX_ITEMS: usize = 200;
+const MAX_DEPTH: usize = 6;
+/// Subagentes recordados por sesión; se olvidan primero los terminados.
+const MAX_AGENTS: usize = 100;
+/// Herramientas distintas en las estadísticas; el resto se cuenta en `OTHER_TOOLS`.
+const MAX_TOOL_KINDS: usize = 200;
+const OTHER_TOOLS: &str = "…";
 
 /// Hora actual en segundos Unix con decimales.
 pub fn now() -> f64 {
@@ -328,6 +340,23 @@ pub fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Copia acotada de un evento: textos recortados, listas y objetos con
+/// `MAX_ITEMS` elementos como mucho y lo anidado por debajo de `MAX_DEPTH`
+/// descartado. Así ningún campo del mod crece sin límite en memoria.
+fn sanitize(v: &Value, depth: usize) -> Value {
+    match v {
+        Value::String(s) if s.len() > MAX_FIELD => Value::String(clip(s, MAX_FIELD)),
+        Value::Array(list) if depth < MAX_DEPTH => {
+            Value::Array(list.iter().take(MAX_ITEMS).map(|x| sanitize(x, depth + 1)).collect())
+        }
+        Value::Object(map) if depth < MAX_DEPTH => Value::Object(
+            map.iter().take(MAX_ITEMS).map(|(k, x)| (clip(k, MAX_FIELD), sanitize(x, depth + 1))).collect(),
+        ),
+        Value::Array(_) | Value::Object(_) => Value::Null,
+        other => other.clone(),
+    }
+}
+
 fn parse_tasks(v: Option<&Value>) -> Option<Vec<Task>> {
     let list = v?.as_array()?;
     Some(
@@ -409,11 +438,17 @@ impl Hub {
     }
 
     pub fn handle_at(&mut self, ev: &Value, now: f64) {
+        let ev = &sanitize(ev, 0);
         self.roll_day();
         if self.raw.len() == MAX_RAW {
             self.raw.pop_front();
         }
-        self.raw.push_back(ev.clone());
+        let small = serde_json::to_vec(ev).is_ok_and(|b| b.len() <= MAX_RAW_BYTES);
+        self.raw.push_back(if small {
+            ev.clone()
+        } else {
+            json!({"sid": ev.get("sid"), "kind": ev.get("kind"), "truncated": true})
+        });
         self.last_event = Some(now);
         self.received += 1;
 
@@ -518,6 +553,11 @@ impl Hub {
                 notes.push(Note::AgentStarted { kind: kind.clone(), description: clip(&description, 50) });
                 s.agents.retain(|a| a.id != id);
                 s.agents.push(Agent { id, kind, description, started: now, tool: String::new(), finished: None });
+                if s.agents.len() > MAX_AGENTS {
+                    // En orden de creación: el primero terminado es el más viejo.
+                    let oldest = s.agents.iter().position(|a| a.finished.is_some()).unwrap_or(0);
+                    s.agents.remove(oldest);
+                }
                 self.stats.day.agents += 1;
                 self.alert(Cue::Delegating, &project, "");
             }
@@ -581,7 +621,8 @@ impl Hub {
         let detail = text(ev, "detail");
 
         let st = &mut self.stats.day;
-        *st.tools.entry(tool.to_string()).or_default() += 1;
+        let key = if st.tools.contains_key(tool) || st.tools.len() < MAX_TOOL_KINDS { tool } else { OTHER_TOOLS };
+        *st.tools.entry(key.to_string()).or_default() += 1;
         st.tool_ms = st.tool_ms.saturating_add(number(ev, "ms"));
         if !ok {
             st.tool_errors += 1;
@@ -867,6 +908,64 @@ mod tests {
         let d = &h.stats.day;
         assert_eq!((d.turn_ms, d.tokens_in, d.cache_hit().is_some()), (u64::MAX, u64::MAX, true));
         assert_eq!(d.tool_ms, u64::MAX);
+    }
+
+    #[test]
+    fn los_textos_y_listas_del_mod_se_acotan() {
+        let mut h = hub();
+        let long = "x".repeat(MAX_FIELD * 3);
+        let tasks: Vec<Value> = (0..MAX_ITEMS * 2).map(|i| json!({"id": i, "subject": "t"})).collect();
+        h.handle_at(&ev("turn_start", json!({"prompt": long, "cwd": long})), 1.0);
+        assert_eq!(h.sessions["s1"].prompt.chars().count(), MAX_FIELD);
+        assert_eq!(h.sessions["s1"].cwd.chars().count(), MAX_FIELD);
+        h.handle_at(&ev("tasks", json!({"tasks": tasks})), 2.0);
+        assert_eq!(h.sessions["s1"].tasks.len(), MAX_ITEMS);
+
+        let mut deep = json!(1);
+        for _ in 0..MAX_DEPTH + 2 {
+            deep = json!([deep]);
+        }
+        let clean = sanitize(&deep, 0);
+        assert!(serde_json::to_string(&clean).unwrap().contains("null"));
+    }
+
+    #[test]
+    fn los_eventos_grandes_se_resumen_en_debug() {
+        let mut h = hub();
+        let fields: serde_json::Map<String, Value> =
+            (0..50).map(|i| (format!("k{i}"), json!("y".repeat(MAX_FIELD)))).collect();
+        let mut big = ev("snapshot", json!({}));
+        big.as_object_mut().unwrap().extend(fields);
+        h.handle_at(&big, 1.0);
+        assert_eq!(h.raw[0], json!({"sid": "s1", "kind": "snapshot", "truncated": true}));
+    }
+
+    #[test]
+    fn no_guarda_mas_de_max_subagentes() {
+        let mut h = hub();
+        h.handle_at(&ev("agent_start", json!({"agentId": "vivo"})), 0.5);
+        for i in 0..MAX_AGENTS + 20 {
+            let id = format!("a{i}");
+            h.handle_at(&ev("agent_start", json!({"agentId": id})), 1.0 + i as f64);
+            h.handle_at(&ev("agent_done", json!({"agentId": id})), 1.5 + i as f64);
+        }
+        let agents = &h.sessions["s1"].agents;
+        assert_eq!(agents.len(), MAX_AGENTS);
+        // El activo se conserva aunque sea el más viejo.
+        assert_eq!(agents[0].id, "vivo");
+        assert_eq!(agents.last().unwrap().id, format!("a{}", MAX_AGENTS + 19));
+    }
+
+    #[test]
+    fn las_herramientas_distintas_se_acotan() {
+        let mut h = hub();
+        for i in 0..MAX_TOOL_KINDS + 5 {
+            h.handle_at(&ev("tool_done", json!({"tool": format!("mcp__x__t{i}")})), 1.0);
+        }
+        let tools = &h.stats.day.tools;
+        assert_eq!(tools.len(), MAX_TOOL_KINDS + 1);
+        assert_eq!(tools[OTHER_TOOLS], 5);
+        assert_eq!(h.stats.day.tools_total(), (MAX_TOOL_KINDS + 5) as u64);
     }
 
     #[test]

@@ -10,6 +10,11 @@ use super::measure::{Context, Limit};
 const ACTIVITY_MINUTES: usize = 60;
 /// Tope de archivos distintos por lista, para que el JSON no crezca sin límite.
 const MAX_FILES: usize = 5000;
+/// Caracteres por ruta guardada: se conserva el final, que es lo útil.
+const MAX_PATH: usize = 500;
+/// Sesiones con gasto registrado en un día. Muy por encima del uso real: sólo
+/// evita que un flujo de `sid` distintos haga crecer el JSON sin límite.
+const MAX_COSTS: usize = 500;
 
 /// Gasto de una sesión: el mod envía el total acumulado y el gasto del día es
 /// `last - base` (`base` es lo que la sesión ya había gastado antes de hoy o
@@ -170,7 +175,11 @@ impl Stats {
     /// Guarda el total acumulado de una sesión. `fresh` indica que la sesión
     /// acaba de empezar: si no, su gasto anterior es de antes de vigilarla.
     pub fn record_cost(&mut self, sid: &str, project: &str, usd: f64, fresh: bool) {
+        let full = self.day.usd.len() >= MAX_COSTS;
         match self.day.usd.get_mut(sid) {
+            None if full => {
+                tracing::warn!(sid, "demasiadas sesiones con gasto hoy, se ignora una nueva");
+            }
             None => {
                 let base = if fresh { 0.0 } else { usd };
                 self.day.usd.insert(sid.to_string(), Cost { base, last: usd, project: project.to_string() });
@@ -227,8 +236,10 @@ impl Stats {
     }
 
     pub fn add_file(list: &mut Vec<String>, file: &str) {
-        if !file.is_empty() && !list.iter().any(|f| f == file) {
-            list.push(file.to_string());
+        let count = file.chars().count();
+        let file: String = if count > MAX_PATH { file.chars().skip(count - MAX_PATH).collect() } else { file.to_string() };
+        if !file.is_empty() && !list.contains(&file) {
+            list.push(file);
             if list.len() > MAX_FILES {
                 list.drain(..list.len() - MAX_FILES);
             }
@@ -283,6 +294,23 @@ mod tests {
         // Si la vieja reaparece, lo gastado antes no cuenta para hoy.
         s.record_cost("vieja", "api", 2.5, false);
         assert_eq!(s.day_cost(), 0.0);
+    }
+
+    #[test]
+    fn acota_sesiones_con_gasto_y_rutas() {
+        let mut s = Stats::new(None);
+        for i in 0..MAX_COSTS + 3 {
+            s.record_cost(&format!("s{i}"), "web", 1.0, true);
+        }
+        assert_eq!(s.day.usd.len(), MAX_COSTS);
+        // Las ya registradas se siguen actualizando.
+        s.record_cost("s0", "web", 2.0, true);
+        assert_eq!(s.day.usd["s0"].last, 2.0);
+
+        let mut files = Vec::new();
+        Stats::add_file(&mut files, &format!("/{}/fin.rs", "d".repeat(MAX_PATH)));
+        assert_eq!(files[0].chars().count(), MAX_PATH);
+        assert!(files[0].ends_with("/fin.rs"));
     }
 
     #[test]
