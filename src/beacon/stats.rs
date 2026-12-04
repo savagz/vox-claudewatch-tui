@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 use super::measure::{Context, Limit};
@@ -247,7 +247,7 @@ impl Stats {
 }
 
 fn today() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
+    ZonedDateTime::now().strftime("%Y-%m-%d").to_string()
 }
 
 #[cfg(test)]

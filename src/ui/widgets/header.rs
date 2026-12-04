@@ -1,4 +1,4 @@
-use chrono::Local;
+use jiff::ZonedDateTime;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -60,7 +60,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             i18n::t(lang, Key::HeaderEventsTemplate).replacen("{}", &app.hub.received.to_string(), 1),
             theme.label_style(),
         ),
-        Span::styled(Local::now().format("%H:%M:%S").to_string(), theme.readout_style()),
+        Span::styled(ZonedDateTime::now().strftime("%H:%M:%S").to_string(), theme.readout_style()),
     ]);
     frame.render_widget(Paragraph::new(pilots).alignment(Alignment::Right), cols[1]);
 }

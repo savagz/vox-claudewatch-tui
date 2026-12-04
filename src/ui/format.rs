@@ -1,4 +1,4 @@
-use chrono::{Datelike, Local, TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 use crate::i18n::{self, Key, Lang};
 
@@ -45,20 +45,26 @@ pub fn ago(lang: Lang, ts: f64, now: f64) -> String {
     }
 }
 
+/// Segundos Unix en la zona horaria del sistema; `None` si están fuera de rango.
+fn local(epoch: i64) -> Option<ZonedDateTime> {
+    Timestamp::from_second(epoch).ok().map(|t| t.to_zoned_datetime(TimeZone::system()))
+}
+
 /// Hora local de reinicio de un límite: `18:30` si es hoy, `jue 09:00` si no.
 pub fn reset_at(lang: Lang, epoch: i64) -> String {
-    let Some(when) = Local.timestamp_opt(epoch, 0).single() else {
+    let Some(when) = local(epoch) else {
         return String::new();
     };
-    if when.date_naive() == Local::now().date_naive() {
-        when.format("%H:%M").to_string()
+    if when.date() == ZonedDateTime::now().date() {
+        when.strftime("%H:%M").to_string()
     } else {
-        format!("{} {}", i18n::weekday(lang, when.weekday().num_days_from_monday()), when.format("%H:%M"))
+        let day = u32::try_from(when.weekday().to_monday_zero_offset()).unwrap_or(0);
+        format!("{} {}", i18n::weekday(lang, day), when.strftime("%H:%M"))
     }
 }
 
 pub fn clock(ts: f64) -> String {
-    Local.timestamp_opt(ts as i64, 0).single().map(|t| t.format("%H:%M:%S").to_string()).unwrap_or_default()
+    local(ts as i64).map(|t| t.strftime("%H:%M:%S").to_string()).unwrap_or_default()
 }
 
 /// Recorta por la izquierda: lo útil de una ruta es el final.
@@ -98,6 +104,23 @@ mod tests {
         assert_eq!(money(Some(2.5)), "$2.50");
         assert_eq!(money(Some(0.123)), "$0.123");
         assert_eq!(money(Some(0.0042)), "$0.0042");
+    }
+
+    #[test]
+    fn horas_locales() {
+        let now = Timestamp::now().as_second();
+        let today = reset_at(Lang::Es, now);
+        assert_eq!(today.len(), 5, "{today}");
+        assert_eq!(today.as_bytes()[2], b':');
+        // Dentro de dos días: lleva el día de la semana delante.
+        let later = reset_at(Lang::En, now + 2 * 86_400);
+        let (day, hour) = later.split_once(' ').unwrap();
+        assert!(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].contains(&day), "{later}");
+        assert_eq!(hour.len(), 5);
+        assert_eq!(clock(now as f64).len(), 8);
+        // Fuera del rango que se puede representar: vacío, sin panic.
+        assert_eq!(reset_at(Lang::Es, i64::MAX), "");
+        assert_eq!(clock(f64::MAX), "");
     }
 
     #[test]

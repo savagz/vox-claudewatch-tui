@@ -1,4 +1,4 @@
-use chrono::DateTime;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -82,7 +82,7 @@ fn resets_at(v: &Value) -> Option<i64> {
                 Some(n as i64)
             }
         }
-        Value::String(s) => DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp()),
+        Value::String(s) => s.parse::<Timestamp>().ok().map(Timestamp::as_second),
         _ => None,
     }
 }
