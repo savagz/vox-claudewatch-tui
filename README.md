@@ -40,7 +40,7 @@ El script comprueba el SHA-256 del paquete, pero el `.sha256` viene del mismo re
 
 ### Verificar el binario
 
-Desde la versión siguiente a la 1.1.1, cada paquete del release lleva una attestation de procedencia firmada con Sigstore: prueba que lo compiló el workflow `release` de este repositorio a partir de un commit concreto. Con la CLI de GitHub:
+Desde la 1.2.0, cada paquete del release lleva una attestation de procedencia firmada con Sigstore: prueba que lo compiló el workflow `release` de este repositorio a partir de un commit concreto. Con la CLI de GitHub:
 
 ```sh
 gh attestation verify voxclaudewatch-tui-<versión>-<plataforma>.tar.gz --repo savagz/vox-claudewatch-tui
