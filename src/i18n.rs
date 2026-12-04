@@ -598,8 +598,8 @@ fn pair(key: Key) -> (&'static str, &'static str) {
         DepTokenConfig => ("configurado en la config", "set in the config"),
         DepTokenLegacy => ("tomado de ~/.config/claude-watch/token", "taken from ~/.config/claude-watch/token"),
         DepTokenNone => (
-            "sin token: cualquiera en la red puede enviar eventos (generalo con --token)",
-            "no token: anyone on the network can send events (create one with --token)",
+            "sin token: sólo se aceptan eventos de este equipo (generalo con --token)",
+            "no token: only events from this machine are accepted (create one with --token)",
         ),
         DepStatsLabel => ("Estadísticas", "Statistics"),
         DepStatsErrTemplate => ("no se puede escribir en {}", "cannot write to {}"),

@@ -21,7 +21,7 @@ Es el port a Rust de `claude-watch` con el lenguaje visual de la familia VOXPBX:
 
 ## Requisitos
 
-- Binario precompilado para Linux x86_64 y para macOS (universal: Apple Silicon e Intel). En otras plataformas, compilá desde el código fuente. Windows no está soportado: compila, pero sin `/dev/urandom` no se genera el token y el servidor queda sin autenticación.
+- Binario precompilado para Linux x86_64 y para macOS (universal: Apple Silicon e Intel). En otras plataformas, compilá desde el código fuente. Windows no está soportado: compila, pero sin `/dev/urandom` no se genera el token y el servidor sólo acepta eventos del propio equipo.
 - Una terminal con truecolor para ver bien la mascota.
 - Opcional, para el sonido: PipeWire (`pw-play`), PulseAudio (`paplay`) o ALSA (`aplay`). En macOS se usa `afplay`.
 - En el equipo donde corre Claude Code, el mod `activity-beacon` de `claude-watch`.
@@ -66,7 +66,7 @@ voxclaudewatch-tui [OPCIONES]
 
 El flujo es push: la TUI escucha en `host:puerto` y el mod `activity-beacon`, dentro de Claude Code, le envía cada evento con `POST /events`. La TUI nunca consulta a Claude. El equipo de la TUI tiene que aceptar conexiones entrantes al puerto (8765 por defecto); el de Claude Code sólo necesita llegar hasta él.
 
-1. En el equipo de la TUI, `voxclaudewatch-tui --token` imprime el token. Si no había ninguno, la TUI lo genera y lo guarda (también lo hace al arrancar), así el servidor nunca queda abierto a toda la red. Si ya usabas `claude-watch`, se reutiliza `~/.config/claude-watch/token`. `GET /debug` exige siempre el token.
+1. En el equipo de la TUI, `voxclaudewatch-tui --token` imprime el token. Si no había ninguno, la TUI lo genera y lo guarda (también lo hace al arrancar). Si aun así no hay token (config ilegible, campo Token vaciado), el servidor sólo acepta eventos de este mismo equipo (`127.0.0.1`/`::1`): nunca queda abierto a toda la red. Si ya usabas `claude-watch`, se reutiliza `~/.config/claude-watch/token`. `GET /debug` exige siempre el token.
 2. En el equipo de Claude Code, instalá el mod `activity-beacon` (ver abajo) y, en el bloque `env` de `~/.claude/settings.json`:
    - `CLAUDE_CODE_PLUGIN_DIRS`: incluye `~/.claude/mods/activity-beacon` (separado con `:` de otros mods)
    - `CLAUDE_WATCH_URL`: `http://<ip-del-equipo-de-la-tui>:8765` (la pestaña Verificación muestra la URL exacta)

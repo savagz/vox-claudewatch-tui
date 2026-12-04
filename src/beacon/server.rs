@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +47,9 @@ pub fn bind(addr: &str) -> Result<std::net::TcpListener, String> {
 /// Servidor HTTP mínimo que recibe los eventos del mod `activity-beacon`:
 ///
 /// - `POST /events` (o `/event`): un evento JSON o una lista; exige `x-token`
-///   si hay token configurado.
+///   si hay token configurado. Sin token sólo se aceptan desde este equipo
+///   (loopback): así una config rota o un token borrado no abren el servidor
+///   a toda la red.
 /// - `GET /health`: lo usa el mod para saber si vuelve a haber alguien escuchando.
 /// - `GET /debug`: estado por sesión y últimos eventos crudos. Exige token
 ///   siempre: sin token configurado no se sirve.
@@ -70,14 +73,14 @@ pub fn spawn(initial: Option<std::net::TcpListener>, config_rx: watch::Receiver<
             let changed = match &listener {
                 Some(l) => tokio::select! {
                     accepted = l.accept() => {
-                        if let Ok((stream, _)) = accepted {
+                        if let Ok((stream, peer)) = accepted {
                             let Ok(slot) = slots.clone().try_acquire_owned() else {
                                 tracing::warn!("demasiadas conexiones a la vez, se descarta una");
                                 continue;
                             };
                             let (token, tx) = (token.clone(), tx.clone());
                             tokio::spawn(async move {
-                                let _ = serve(stream, &token, &tx).await;
+                                let _ = serve(stream, peer.ip(), &token, &tx).await;
                                 drop(slot);
                             });
                         }
@@ -125,6 +128,8 @@ pub struct Request {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// La conexión viene de este mismo equipo.
+    pub loopback: bool,
 }
 
 impl Request {
@@ -132,9 +137,12 @@ impl Request {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
-    /// Sin token configurado cualquiera está autorizado (salvo en `/debug`).
+    /// Sin token configurado sólo está autorizado este equipo (y nunca en `/debug`).
     pub fn authorized(&self, token: &str) -> bool {
-        token.is_empty() || self.header("x-token").is_some_and(|sent| same(sent.as_bytes(), token.as_bytes()))
+        if token.is_empty() {
+            return self.loopback;
+        }
+        self.header("x-token").is_some_and(|sent| same(sent.as_bytes(), token.as_bytes()))
     }
 }
 
@@ -153,10 +161,12 @@ pub enum HttpError {
 
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
+    peer: IpAddr,
     token: &str,
     tx: &mpsc::Sender<AppEvent>,
 ) -> std::io::Result<()> {
-    let (status, body) = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, token)).await {
+    let loopback = is_loopback(peer);
+    let (status, body) = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, token, loopback)).await {
         Err(_) | Ok(Err(HttpError::Closed)) => return Ok(()),
         Ok(Err(HttpError::Bad)) => (400, r#"{"error":"http"}"#.to_string()),
         Ok(Err(HttpError::TooLarge)) => (413, r#"{"error":"size"}"#.to_string()),
@@ -219,7 +229,7 @@ async fn ask(query: Query, tx: &mpsc::Sender<AppEvent>) -> (u16, String) {
 /// Lee una petición HTTP/1.1: cabeceras, y cuerpo por `Content-Length` o `chunked`.
 /// Si la petición no trae el token, el cuerpo no se lee: `route` la rechaza
 /// igual y así nadie sin token puede hacer que se reserve memoria.
-pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R, token: &str) -> Result<Request, HttpError> {
+pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R, token: &str, loopback: bool) -> Result<Request, HttpError> {
     let mut buf = Vec::with_capacity(4096);
     let head_end = loop {
         if let Some(pos) = find(&buf, b"\r\n\r\n") {
@@ -244,7 +254,7 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R, token: &str) -> Resul
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
 
-    let mut req = Request { method, path, headers, body: Vec::new() };
+    let mut req = Request { method, path, headers, body: Vec::new(), loopback };
     if !req.authorized(token) {
         return Ok(req);
     }
@@ -310,6 +320,15 @@ async fn fill<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Result<usiz
     Ok(n)
 }
 
+/// `127.0.0.0/8`, `::1` y la IPv4 loopback mapeada en IPv6 (`::ffff:127.0.0.1`,
+/// que es como llega a un socket dual-stack).
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    }
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -320,7 +339,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     async fn parse(raw: &str) -> Result<Request, HttpError> {
-        read_request(&mut raw.as_bytes(), "").await
+        read_request(&mut raw.as_bytes(), "", true).await
     }
 
     #[tokio::test]
@@ -358,10 +377,13 @@ mod tests {
     async fn sin_token_no_se_lee_el_cuerpo() {
         // El cuerpo anunciado nunca llega: si se intentara leer, daría `Bad`.
         let raw = "POST /events HTTP/1.1\r\nContent-Length: 1000\r\n\r\n";
-        let req = read_request(&mut raw.as_bytes(), "secreto").await.unwrap();
+        let req = read_request(&mut raw.as_bytes(), "secreto", true).await.unwrap();
         assert!(req.body.is_empty());
         let raw = "POST /events HTTP/1.1\r\nX-Token: secreto\r\nContent-Length: 2\r\n\r\n{}";
-        assert_eq!(read_request(&mut raw.as_bytes(), "secreto").await.unwrap().body, b"{}");
+        assert_eq!(read_request(&mut raw.as_bytes(), "secreto", true).await.unwrap().body, b"{}");
+        // Sin token configurado, una conexión de la red tampoco hace leer el cuerpo.
+        let raw = "POST /events HTTP/1.1\r\nContent-Length: 1000\r\n\r\n";
+        assert!(read_request(&mut raw.as_bytes(), "", false).await.unwrap().body.is_empty());
     }
 
     fn post(body: &str, token: Option<&str>) -> Request {
@@ -369,7 +391,7 @@ mod tests {
         if let Some(t) = token {
             headers.push(("X-Token".to_string(), t.to_string()));
         }
-        Request { method: "POST".into(), path: "/events".into(), headers, body: body.as_bytes().to_vec() }
+        Request { method: "POST".into(), path: "/events".into(), headers, body: body.as_bytes().to_vec(), loopback: false }
     }
 
     #[tokio::test]
@@ -383,8 +405,20 @@ mod tests {
             Some(AppEvent::Beacon(events)) => assert_eq!(events.len(), 2),
             other => panic!("se esperaba Beacon, llegó {other:?}"),
         }
-        // Sin token configurado se acepta cualquiera.
-        assert_eq!(route(&post("{}", None), "", &tx).await.0, 200);
+        // Sin token configurado sólo se acepta desde este equipo.
+        assert_eq!(route(&post("{}", None), "", &tx).await.0, 401);
+        let local = Request { loopback: true, ..post("{}", None) };
+        assert_eq!(route(&local, "", &tx).await.0, 200);
+    }
+
+    #[test]
+    fn reconoce_las_direcciones_loopback() {
+        for ip in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"] {
+            assert!(is_loopback(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["0.0.0.0", "192.168.1.5", "10.0.0.1", "::ffff:192.168.1.5", "fe80::1"] {
+            assert!(!is_loopback(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]
@@ -403,6 +437,7 @@ mod tests {
             path: "/debug".into(),
             headers: token.map(|t| vec![("X-Token".to_string(), t.to_string())]).unwrap_or_default(),
             body: vec![],
+            loopback: true,
         };
         assert_eq!(route(&debug(None), "", &tx).await.0, 401);
         assert_eq!(route(&debug(Some("")), "", &tx).await.0, 401);
@@ -417,7 +452,7 @@ mod tests {
                 let _ = reply.send(r#"{"ok":true}"#.to_string());
             }
         });
-        let req = Request { method: "GET".into(), path: "/health".into(), headers: vec![], body: vec![] };
+        let req = Request { method: "GET".into(), path: "/health".into(), headers: vec![], body: vec![], loopback: false };
         assert_eq!(route(&req, "secreto", &tx).await, (200, r#"{"ok":true}"#.to_string()));
     }
 }
