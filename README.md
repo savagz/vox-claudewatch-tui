@@ -75,6 +75,21 @@ El flujo es push: la TUI escucha en `host:puerto` y el mod `activity-beacon`, de
 
 La TUI ocupa el mismo puerto que `claude-watch`: no pueden correr a la vez en el mismo equipo.
 
+### Seguridad de la red
+
+El servidor habla HTTP sin cifrar: el token (`x-token`), los prompts, las rutas y los costes viajan en claro. En el mismo equipo (`127.0.0.1`) no importa, pero entre equipos cualquiera en la misma red puede leerlos y reutilizar el token. Para conectar equipos distintos:
+
+- Usá una red cifrada entre ellos, como Tailscale o WireGuard, y apuntá `CLAUDE_WATCH_URL` a la IP de esa red.
+- O abrí un túnel SSH desde el equipo de Claude Code y dejá la TUI escuchando sólo en loopback (`host = "127.0.0.1"`):
+
+  ```sh
+  ssh -N -L 8765:127.0.0.1:8765 usuario@equipo-de-la-tui
+  ```
+
+  y en el mod `CLAUDE_WATCH_URL=http://127.0.0.1:8765`.
+
+Si sólo usás la TUI en el mismo equipo que Claude Code, poné `host = "127.0.0.1"` en la configuración: el puerto deja de estar expuesto a la red.
+
 ### El comando `/claude-watch`
 
 | Comando                       | Efecto                                                        |

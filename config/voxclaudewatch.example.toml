@@ -4,6 +4,8 @@
 # overlay de configuración (`c`).
 
 [server]
+# HTTP sin cifrar: entre equipos usá Tailscale/WireGuard o un túnel SSH (ver
+# README, "Seguridad de la red"). Sólo en este equipo: host = "127.0.0.1".
 host = "0.0.0.0"     # interfaz donde escucha el servidor de eventos
 port = 8765          # mismo puerto que CLAUDE_WATCH_URL en el mod activity-beacon
 token = ""           # vacío: se usa ~/.config/claude-watch/token si existe
