@@ -254,8 +254,9 @@ Ver [`config/voxclaudewatch.example.toml`](config/voxclaudewatch.example.toml).
 
 ## Datos y logs
 
-- Estadísticas del día: `stats.json` en el directorio de datos del usuario (`~/.local/share/voxclaudewatch-tui/`), guardado cada 30 s y al salir.
-- Logs diarios `voxclaudewatch-tui.log.<AAAA-MM-DD>` en el mismo directorio, nunca a la terminal. Nivel por defecto `info`; cambialo con `RUST_LOG`.
+- Estadísticas del día: `stats.json` en el directorio de datos del usuario (`~/.local/share/voxclaudewatch-tui/` en Linux, `~/Library/Application Support/voxclaudewatch-tui/` en macOS), guardado cada 30 s y al salir. Guarda rutas, proyectos y costes, así que se escribe con permisos `0600`.
+- Logs diarios `voxclaudewatch-tui.log.<AAAA-MM-DD>` en el mismo directorio, nunca a la terminal. Se conservan los últimos 7 días. Nivel por defecto `info`; cambialo con `RUST_LOG`.
+- El directorio de datos queda en `0700`: sólo lo lee tu usuario.
 
 ## Desarrollo
 
