@@ -24,6 +24,9 @@ const MAX_CONNECTIONS: usize = 32;
 /// Conexiones a la vez desde una misma IP: un solo equipo no puede ocupar
 /// todos los huecos y dejar fuera al mod.
 const MAX_PER_IP: usize = 8;
+/// Pausa tras un fallo de `accept` (p. ej. EMFILE): sin ella el bucle
+/// reintenta en caliente y se come un núcleo entero.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Conexiones abiertas por IP. Cada `PerIp` cuenta una y la suelta al dropearse.
 #[derive(Clone, Default)]
@@ -114,22 +117,28 @@ pub fn spawn(initial: Option<std::net::TcpListener>, config_rx: watch::Receiver<
             let changed = match &listener {
                 Some(l) => tokio::select! {
                     accepted = l.accept() => {
-                        if let Ok((stream, peer)) = accepted {
-                            let Some(ip_slot) = per_ip.acquire(peer.ip()) else {
-                                tracing::warn!(ip = %peer.ip(), "demasiadas conexiones desde la misma IP, se descarta una");
+                        let (stream, peer) = match accepted {
+                            Ok(conn) => conn,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "fallo al aceptar una conexión");
+                                tokio::time::sleep(ACCEPT_BACKOFF).await;
                                 continue;
-                            };
-                            let Ok(slot) = slots.clone().try_acquire_owned() else {
-                                tracing::warn!("demasiadas conexiones a la vez, se descarta una");
-                                continue;
-                            };
-                            let (token, tx) = (token.clone(), tx.clone());
-                            tokio::spawn(async move {
-                                let _ = serve(stream, peer.ip(), &token, &tx).await;
-                                drop(slot);
-                                drop(ip_slot);
-                            });
-                        }
+                            }
+                        };
+                        let Some(ip_slot) = per_ip.acquire(peer.ip()) else {
+                            tracing::warn!(ip = %peer.ip(), "demasiadas conexiones desde la misma IP, se descarta una");
+                            continue;
+                        };
+                        let Ok(slot) = slots.clone().try_acquire_owned() else {
+                            tracing::warn!("demasiadas conexiones a la vez, se descarta una");
+                            continue;
+                        };
+                        let (token, tx) = (token.clone(), tx.clone());
+                        tokio::spawn(async move {
+                            let _ = serve(stream, peer.ip(), &token, &tx).await;
+                            drop(slot);
+                            drop(ip_slot);
+                        });
                         continue;
                     }
                     changed = config_rx.changed() => changed,
