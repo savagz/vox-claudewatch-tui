@@ -21,8 +21,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Conexiones atendidas a la vez; las que sobran se cierran sin leerlas.
 const MAX_CONNECTIONS: usize = 32;
-/// Conexiones a la vez desde una misma IP: un solo equipo no puede ocupar
-/// todos los huecos y dejar fuera al mod.
+/// Conexiones a la vez desde una misma IP de la red: un solo equipo no puede
+/// ocupar todos los huecos y dejar fuera al mod. Loopback no cuenta: ahí
+/// llegan juntas todas las sesiones locales (y las que vienen por túnel SSH).
 const MAX_PER_IP: usize = 8;
 /// Pausa tras un fallo de `accept` (p. ej. EMFILE): sin ella el bucle
 /// reintenta en caliente y se come un núcleo entero.
@@ -38,14 +39,18 @@ struct PerIp {
 }
 
 impl PerIpCounter {
-    fn acquire(&self, ip: IpAddr) -> Option<PerIp> {
+    /// `Some(None)`: loopback, sin límite.
+    fn acquire(&self, ip: IpAddr) -> Option<Option<PerIp>> {
+        if is_loopback(ip) {
+            return Some(None);
+        }
         let mut map = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = map.entry(ip).or_default();
         if *n >= MAX_PER_IP {
             return None;
         }
         *n += 1;
-        Some(PerIp { counter: self.clone(), ip })
+        Some(Some(PerIp { counter: self.clone(), ip }))
     }
 }
 
@@ -492,13 +497,17 @@ mod tests {
     fn limita_las_conexiones_por_ip() {
         let counter = PerIpCounter::default();
         let ip: IpAddr = "192.168.1.5".parse().unwrap();
-        let held: Vec<PerIp> = (0..MAX_PER_IP).map(|_| counter.acquire(ip).unwrap()).collect();
+        let held: Vec<PerIp> = (0..MAX_PER_IP).map(|_| counter.acquire(ip).unwrap().unwrap()).collect();
         assert!(counter.acquire(ip).is_none());
         // Otra IP no se ve afectada.
         assert!(counter.acquire("192.168.1.6".parse().unwrap()).is_some());
         drop(held);
         assert!(counter.acquire(ip).is_some());
         assert!(counter.0.lock().unwrap().get(&"192.168.1.6".parse::<IpAddr>().unwrap()).is_none());
+        // Loopback no tiene límite ni se anota.
+        let local: Vec<_> = (0..MAX_PER_IP * 2).map(|_| counter.acquire("127.0.0.1".parse().unwrap())).collect();
+        assert!(local.iter().all(|slot| matches!(slot, Some(None))));
+        assert!(counter.0.lock().unwrap().is_empty());
     }
 
     #[test]
