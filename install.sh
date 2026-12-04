@@ -143,7 +143,8 @@ fetch "$base/$name.tar.gz.sha256" "$tmp/$name.tar.gz.sha256" || die "could not d
 
 # El .sha256 sale del mismo release que el binario: detecta una descarga
 # corrupta o truncada, pero no prueba quién lo publicó. La confianza recae en
-# el repositorio de GitHub y en HTTPS.
+# el repositorio de GitHub y en HTTPS. Para probar el origen, los releases
+# llevan una attestation de procedencia (ver README, "Verificar el binario").
 info "Verifying checksum..."
 (cd "$tmp" && sha256_check "$name.tar.gz.sha256" >/dev/null) || die "checksum mismatch, aborting"
 

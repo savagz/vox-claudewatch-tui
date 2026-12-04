@@ -13,19 +13,23 @@ permissions:
 
 env:
   TARGET: x86_64-unknown-linux-musl
+  # Toolchain fijo para que un release se pueda reproducir; se sube a mano.
+  RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          rustup default "$RUST_TOOLCHAIN"
 
       - name: Test
         run: cargo test --locked
@@ -64,12 +68,14 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install toolchain
         run: |
-          rustup toolchain install stable --profile minimal \
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
             --target aarch64-apple-darwin --target x86_64-apple-darwin
-          rustup default stable
+          rustup default "$RUST_TOOLCHAIN"
 
       - name: Test
         run: cargo test --locked
@@ -115,12 +121,22 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # Firma de la procedencia (Sigstore) y guardado de la attestation.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: voxclaudewatch-tui*
           merge-multiple: true
           path: dist
+
+      # Prueba de que cada paquete salió de este workflow y este commit:
+      #   gh attestation verify <paquete>.tar.gz --repo savagz/vox-claudewatch-tui
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
 
       - name: Publish release
         env:

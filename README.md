@@ -36,7 +36,15 @@ curl -fsSL https://raw.githubusercontent.com/savagz/vox-claudewatch-tui/main/ins
 
 Opciones (se pasan con `sh -s --`): `--prefix <dir>`, `--version <tag>`, `--uninstall`, `-h`. La variable `VOXCLAUDEWATCH_VERSION` equivale a `--version`.
 
-El script comprueba el SHA-256 del paquete, pero el `.sha256` viene del mismo release: detecta descargas corruptas, no prueba la autoría. Si eso te importa, revisá el script antes de ejecutarlo y descargá el release a mano.
+El script comprueba el SHA-256 del paquete, pero el `.sha256` viene del mismo release: detecta descargas corruptas, no prueba la autoría. Para eso está la attestation de procedencia (ver abajo).
+
+### Verificar el binario
+
+Desde la versión siguiente a la 1.1.1, cada paquete del release lleva una attestation de procedencia firmada con Sigstore: prueba que lo compiló el workflow `release` de este repositorio a partir de un commit concreto. Con la CLI de GitHub:
+
+```sh
+gh attestation verify voxclaudewatch-tui-<versión>-<plataforma>.tar.gz --repo savagz/vox-claudewatch-tui
+```
 
 En macOS el binario no está firmado ni notarizado. Instalado con el script no hay problema (`curl` no marca la descarga), pero si bajás el `.tar.gz` desde el navegador, Gatekeeper lo bloquea; quitale la cuarentena con `xattr -d com.apple.quarantine voxclaudewatch-tui`.
 
@@ -256,6 +264,8 @@ cargo test
 cargo clippy --all-targets
 cargo run -- --demo
 ```
+
+El workflow `ci` corre en cada push a `main` y en cada PR: tests y clippy (sin avisos) con el toolchain fijo de los releases, `cargo check` con Rust 1.88 (la versión mínima declarada) y `cargo audit` sobre las dependencias.
 
 ## Estructura del proyecto
 
