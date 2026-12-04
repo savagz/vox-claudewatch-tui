@@ -134,7 +134,7 @@ fn render_keys(frame: &mut Frame, area: Rect, theme: &Theme, gate: bool, lang: c
     if gate {
         spans.push(Span::styled(" A ", theme.plate_style(theme.warning)));
         spans.push(Span::styled(i18n::t(lang, Key::SetupKeyContinueAnyway), theme.label_style()));
-        spans.push(Span::styled(" ESC ", theme.plate_style(theme.error)));
+        spans.push(Span::styled(" ESC/Q ", theme.plate_style(theme.error)));
         spans.push(Span::styled(i18n::t(lang, Key::SetupKeyExit), theme.label_style()));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);

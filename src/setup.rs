@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::deps::{self, DepReport, Probe};
 use crate::i18n::Lang;
@@ -60,8 +60,47 @@ impl SystemCheckState {
             }
             KeyCode::Char('r') => SystemCheckOutcome::Recheck,
             KeyCode::Char('a') if mode == SystemCheckMode::Gate => SystemCheckOutcome::Continue,
-            KeyCode::Esc if mode == SystemCheckMode::Gate => SystemCheckOutcome::Cancel,
+            // En modo raw Ctrl+C no genera SIGINT: llega como tecla.
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => SystemCheckOutcome::Cancel,
+            KeyCode::Esc | KeyCode::Char('q') if mode == SystemCheckMode::Gate => SystemCheckOutcome::Cancel,
             _ => SystemCheckOutcome::None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deps::TokenSource;
+
+    fn state() -> SystemCheckState {
+        let probe = Probe {
+            server: Err("en uso".into()),
+            token: TokenSource::Config,
+            port: 8765,
+            stats_path: None,
+            received: 0,
+            demo: false,
+            player: None,
+            sound_on: false,
+            notifier: None,
+            notify_on: false,
+        };
+        SystemCheckState::new(Lang::Es, probe)
+    }
+
+    #[test]
+    fn el_wizard_se_cierra_con_esc_q_y_ctrl_c() {
+        let mut s = state();
+        let keys = [
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ];
+        for key in keys {
+            assert!(matches!(s.on_key(key, SystemCheckMode::Gate), SystemCheckOutcome::Cancel), "{key:?}");
+        }
+        let c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert!(matches!(s.on_key(c, SystemCheckMode::Gate), SystemCheckOutcome::None));
     }
 }
