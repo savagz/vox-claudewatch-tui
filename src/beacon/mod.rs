@@ -535,15 +535,17 @@ impl Hub {
                 let aborted = flag(ev, "aborted");
                 let st = &mut self.stats.day;
                 st.turns += 1;
-                st.turn_ms += ms;
+                // Los valores vienen del mod y `number` satura en `u64::MAX`:
+                // un `+=` desbordaría (panic en debug, basura en release).
+                st.turn_ms = st.turn_ms.saturating_add(ms);
                 if aborted {
                     st.aborted += 1;
                 }
                 if let Some(usage) = ev.get("usage") {
-                    st.tokens_in += number(usage, "input_tokens");
-                    st.tokens_out += number(usage, "output_tokens");
-                    st.cache_read += number(usage, "cache_read_input_tokens");
-                    st.cache_write += number(usage, "cache_creation_input_tokens");
+                    st.tokens_in = st.tokens_in.saturating_add(number(usage, "input_tokens"));
+                    st.tokens_out = st.tokens_out.saturating_add(number(usage, "output_tokens"));
+                    st.cache_read = st.cache_read.saturating_add(number(usage, "cache_read_input_tokens"));
+                    st.cache_write = st.cache_write.saturating_add(number(usage, "cache_creation_input_tokens"));
                 }
                 let s = self.sessions.get_mut(&sid).expect("sesión recién insertada");
                 s.last_turn = Some(ms as f64 / 1000.0);
@@ -580,7 +582,7 @@ impl Hub {
 
         let st = &mut self.stats.day;
         *st.tools.entry(tool.to_string()).or_default() += 1;
-        st.tool_ms += number(ev, "ms");
+        st.tool_ms = st.tool_ms.saturating_add(number(ev, "ms"));
         if !ok {
             st.tool_errors += 1;
         }
@@ -608,7 +610,8 @@ impl Hub {
             return;
         };
         if s.state.is_waiting() && !state.is_waiting() {
-            self.stats.day.waiting_ms += ((now - s.state_since).max(0.0) * 1000.0) as u64;
+            let waited = ((now - s.state_since).max(0.0) * 1000.0) as u64;
+            self.stats.day.waiting_ms = self.stats.day.waiting_ms.saturating_add(waited);
         }
         if state != s.state {
             s.state_since = now;
@@ -850,6 +853,20 @@ mod tests {
         assert_eq!(h.sessions.len(), MAX_SESSIONS);
         assert!(h.sessions.contains_key(&format!("s{}", MAX_SESSIONS + 9)));
         assert!(!h.sessions.contains_key("s0"));
+    }
+
+    #[test]
+    fn valores_enormes_no_desbordan_los_contadores() {
+        let mut h = hub();
+        let huge = json!({"ms": 1e30, "usage": {"input_tokens": 1e30, "output_tokens": 1e30,
+            "cache_read_input_tokens": 1e30, "cache_creation_input_tokens": 1e30}});
+        h.handle_at(&ev("turn_done", huge.clone()), 1.0);
+        h.handle_at(&ev("turn_done", huge), 2.0);
+        h.handle_at(&ev("tool_done", json!({"tool": "Read", "ms": 1e30})), 3.0);
+        h.handle_at(&ev("tool_done", json!({"tool": "Read", "ms": 1e30})), 4.0);
+        let d = &h.stats.day;
+        assert_eq!((d.turn_ms, d.tokens_in, d.cache_hit().is_some()), (u64::MAX, u64::MAX, true));
+        assert_eq!(d.tool_ms, u64::MAX);
     }
 
     #[test]

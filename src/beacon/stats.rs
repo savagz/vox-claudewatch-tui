@@ -53,7 +53,7 @@ impl Day {
     }
 
     pub fn tools_total(&self) -> u64 {
-        self.tools.values().sum()
+        self.tools.values().fold(0, |acc, n| acc.saturating_add(*n))
     }
 
     /// Herramientas más usadas, de mayor a menor.
@@ -66,8 +66,9 @@ impl Day {
 
     /// Porcentaje de tokens de entrada servidos desde caché.
     pub fn cache_hit(&self) -> Option<f64> {
-        let total = self.tokens_in + self.cache_read + self.cache_write;
-        (total > 0).then(|| self.cache_read as f64 / total as f64 * 100.0)
+        // En f64: la suma de tres u64 cercanos al máximo desbordaría.
+        let total = self.tokens_in as f64 + self.cache_read as f64 + self.cache_write as f64;
+        (total > 0.0).then(|| self.cache_read as f64 / total * 100.0)
     }
 }
 
