@@ -150,11 +150,13 @@ pub fn legacy_token_path() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().join(".config/claude-watch/token"))
 }
 
-/// Escribe un archivo que guarda el token: se crea ya con permisos 0600 (nunca
-/// pasa por los de la umask) y se renombra encima del anterior, que así
-/// también queda en 0600 aunque antes fuera legible por otros.
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("toml.tmp");
+/// Escribe un archivo privado (el token, las estadísticas): se crea ya con
+/// permisos 0600 (nunca pasa por los de la umask) y se renombra encima del
+/// anterior, que así también queda en 0600 aunque antes fuera legible por otros.
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

@@ -140,7 +140,8 @@ impl Stats {
         }
     }
 
-    /// Escritura atómica (archivo temporal + rename) para no dejar el JSON a medias.
+    /// Escritura atómica (archivo temporal + rename) para no dejar el JSON a
+    /// medias, con permisos 0600: guarda rutas, proyectos y costes.
     pub fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -149,9 +150,7 @@ impl Stats {
             std::fs::create_dir_all(dir)?;
         }
         let body = serde_json::to_string(&StatsFile { day: self.day.clone(), last: self.last.clone() })?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, body)?;
-        std::fs::rename(&tmp, path)
+        crate::config::write_private(path, body.as_bytes())
     }
 
     /// Cambio de día: contadores a cero y lo ya gastado por cada sesión pasa a
@@ -331,6 +330,11 @@ mod tests {
         s.day.turns = 3;
         s.last.context_project = "demo".into();
         s.save().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let loaded = Stats::new(Some(path));
         assert_eq!(loaded.day.turns, 3);
         assert_eq!(loaded.last.context_project, "demo");
