@@ -24,6 +24,8 @@ chrono = "0.4"
 
 [dev-dependencies]
 pretty_assertions = "1"
+# Reloj pausado en los tests de timeouts del servidor.
+tokio = { version = "1.53", features = ["test-util"] }
 
 [profile.release]
 lto = true

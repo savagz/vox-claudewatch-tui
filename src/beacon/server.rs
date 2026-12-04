@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -15,8 +16,47 @@ const MAX_HEAD: usize = 16 * 1024;
 /// juntas tras una caída.
 const MAX_BODY: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Las cabeceras llegan en un único paquete: quien tarda más está reteniendo
+/// la conexión antes de presentar el token.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Conexiones atendidas a la vez; las que sobran se cierran sin leerlas.
 const MAX_CONNECTIONS: usize = 32;
+/// Conexiones a la vez desde una misma IP: un solo equipo no puede ocupar
+/// todos los huecos y dejar fuera al mod.
+const MAX_PER_IP: usize = 8;
+
+/// Conexiones abiertas por IP. Cada `PerIp` cuenta una y la suelta al dropearse.
+#[derive(Clone, Default)]
+struct PerIpCounter(Arc<Mutex<HashMap<IpAddr, usize>>>);
+
+struct PerIp {
+    counter: PerIpCounter,
+    ip: IpAddr,
+}
+
+impl PerIpCounter {
+    fn acquire(&self, ip: IpAddr) -> Option<PerIp> {
+        let mut map = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = map.entry(ip).or_default();
+        if *n >= MAX_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(PerIp { counter: self.clone(), ip })
+    }
+}
+
+impl Drop for PerIp {
+    fn drop(&mut self) {
+        let mut map = self.counter.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = map.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
 
 /// Consultas que el servidor le hace al estado de la app (vive en el bucle
 /// principal, así que se piden por el canal y se responden por `oneshot`).
@@ -64,6 +104,7 @@ pub fn spawn(initial: Option<std::net::TcpListener>, config_rx: watch::Receiver<
             (address(&config), Arc::<str>::from(config.effective_token()))
         };
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let per_ip = PerIpCounter::default();
         let mut listener = match initial.map(TcpListener::from_std) {
             Some(Ok(listener)) => Some(listener),
             _ => listen(&addr, &tx).await,
@@ -74,6 +115,10 @@ pub fn spawn(initial: Option<std::net::TcpListener>, config_rx: watch::Receiver<
                 Some(l) => tokio::select! {
                     accepted = l.accept() => {
                         if let Ok((stream, peer)) = accepted {
+                            let Some(ip_slot) = per_ip.acquire(peer.ip()) else {
+                                tracing::warn!(ip = %peer.ip(), "demasiadas conexiones desde la misma IP, se descarta una");
+                                continue;
+                            };
                             let Ok(slot) = slots.clone().try_acquire_owned() else {
                                 tracing::warn!("demasiadas conexiones a la vez, se descarta una");
                                 continue;
@@ -82,6 +127,7 @@ pub fn spawn(initial: Option<std::net::TcpListener>, config_rx: watch::Receiver<
                             tokio::spawn(async move {
                                 let _ = serve(stream, peer.ip(), &token, &tx).await;
                                 drop(slot);
+                                drop(ip_slot);
                             });
                         }
                         continue;
@@ -231,6 +277,7 @@ async fn ask(query: Query, tx: &mpsc::Sender<AppEvent>) -> (u16, String) {
 /// igual y así nadie sin token puede hacer que se reserve memoria.
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R, token: &str, loopback: bool) -> Result<Request, HttpError> {
     let mut buf = Vec::with_capacity(4096);
+    let head_deadline = tokio::time::Instant::now() + HEAD_TIMEOUT;
     let head_end = loop {
         if let Some(pos) = find(&buf, b"\r\n\r\n") {
             break pos;
@@ -238,7 +285,8 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R, token: &str, loopback
         if buf.len() > MAX_HEAD {
             return Err(HttpError::TooLarge);
         }
-        if fill(r, &mut buf).await? == 0 {
+        let read = tokio::time::timeout_at(head_deadline, fill(r, &mut buf)).await.map_err(|_| HttpError::Closed)?;
+        if read? == 0 {
             return Err(if buf.is_empty() { HttpError::Closed } else { HttpError::Bad });
         }
     };
@@ -419,6 +467,29 @@ mod tests {
         for ip in ["0.0.0.0", "192.168.1.5", "10.0.0.1", "::ffff:192.168.1.5", "fe80::1"] {
             assert!(!is_loopback(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cabeceras_lentas_se_cortan() {
+        // Un cliente que abre la conexión y no termina las cabeceras.
+        let (mut client, mut server) = tokio::io::duplex(64);
+        client.write_all(b"POST /events HTTP/1.1\r\n").await.unwrap();
+        let read = read_request(&mut server, "secreto", false);
+        assert_eq!(read.await, Err(HttpError::Closed));
+        drop(client);
+    }
+
+    #[test]
+    fn limita_las_conexiones_por_ip() {
+        let counter = PerIpCounter::default();
+        let ip: IpAddr = "192.168.1.5".parse().unwrap();
+        let held: Vec<PerIp> = (0..MAX_PER_IP).map(|_| counter.acquire(ip).unwrap()).collect();
+        assert!(counter.acquire(ip).is_none());
+        // Otra IP no se ve afectada.
+        assert!(counter.acquire("192.168.1.6".parse().unwrap()).is_some());
+        drop(held);
+        assert!(counter.acquire(ip).is_some());
+        assert!(counter.0.lock().unwrap().get(&"192.168.1.6".parse::<IpAddr>().unwrap()).is_none());
     }
 
     #[test]
