@@ -296,16 +296,35 @@ fn ensure_token(config: &mut Config) -> Option<(String, Status)> {
 }
 
 fn spawn_input_task(tx: mpsc::Sender<AppEvent>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut stream = EventStream::new();
-        while let Some(Ok(evt)) = stream.next().await {
-            if let Event::Key(key) = evt
-                && tx.send(AppEvent::Key(key)).await.is_err()
-            {
+    tokio::spawn(forward_input(EventStream::new(), tx))
+}
+
+/// Reenvía las teclas al bucle principal. Si la terminal deja de entregar
+/// eventos (error de lectura o fin del stream) se pide salir: sin teclado la
+/// TUI no se podría cerrar ni con `q`.
+async fn forward_input<S>(mut stream: S, tx: mpsc::Sender<AppEvent>)
+where
+    S: futures_util::Stream<Item = std::io::Result<Event>> + Unpin,
+{
+    loop {
+        match stream.next().await {
+            Some(Ok(Event::Key(key))) => {
+                if tx.send(AppEvent::Key(key)).await.is_err() {
+                    return;
+                }
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                tracing::error!(error = %e, "no se pudo leer el teclado, se cierra la TUI");
+                break;
+            }
+            None => {
+                tracing::warn!("la terminal dejó de enviar eventos, se cierra la TUI");
                 break;
             }
         }
-    })
+    }
+    let _ = tx.send(AppEvent::Shutdown).await;
 }
 
 fn spawn_tick_task(tx: mpsc::Sender<AppEvent>, tick_rate: Duration) {
@@ -348,4 +367,25 @@ fn spawn_signal_task(tx: mpsc::Sender<AppEvent>) {
             let _ = tx.send(AppEvent::Shutdown).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[tokio::test]
+    async fn sin_teclado_se_pide_salir() {
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        let events = vec![Ok(Event::Key(key)), Err(std::io::Error::other("tty")), Ok(Event::Key(key))];
+        let (tx, mut rx) = mpsc::channel(8);
+        forward_input(futures_util::stream::iter(events), tx).await;
+        assert!(matches!(rx.recv().await, Some(AppEvent::Key(_))));
+        assert!(matches!(rx.recv().await, Some(AppEvent::Shutdown)));
+        assert!(rx.recv().await.is_none());
+
+        let (tx, mut rx) = mpsc::channel(8);
+        forward_input(futures_util::stream::iter(Vec::<std::io::Result<Event>>::new()), tx).await;
+        assert!(matches!(rx.recv().await, Some(AppEvent::Shutdown)));
+    }
 }
