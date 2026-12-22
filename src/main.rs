@@ -109,7 +109,13 @@ async fn main() -> Result<()> {
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, demo).await;
-    ratatui::restore();
+    // Si la terminal ya se cerró no hay nada que restaurar, y tanto
+    // `ratatui::restore` como el `Drop` de `Terminal` lo avisan con `eprintln!`,
+    // que sin stderr hace panic y termina el proceso con SIGABRT.
+    if let Err(e) = ratatui::try_restore() {
+        tracing::warn!("no se pudo restaurar la terminal: {e}");
+        std::mem::forget(terminal);
+    }
     result
 }
 

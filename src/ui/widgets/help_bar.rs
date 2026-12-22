@@ -15,6 +15,8 @@ use crate::ui::tabs::Tab;
 /// `height_for` y `render` tienen que descontar lo mismo para no cortar atajos.
 const FRAME_ROWS: u16 = 2;
 const FRAME_COLS: u16 = 4;
+/// Tope de líneas de atajos, para no quitarle más filas al tablero.
+const MAX_LINES: u16 = 3;
 
 /// Marco de la barra: mismo borde que los paneles del tablero, para que no
 /// quede pegada al recuadro principal, con un espacio de margen a cada lado.
@@ -57,10 +59,23 @@ pub fn height_for(app: &App, width: u16) -> u16 {
         return 1 + FRAME_ROWS;
     }
     let spans = build_spans(app);
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     let usable = width.saturating_sub(FRAME_COLS).max(1) as usize;
-    let lines = total.saturating_add(usable - 1) / usable;
-    (lines.max(1) as u16).min(3) + FRAME_ROWS
+    // Se acomoda atajo por atajo (tecla + acción), igual que el wrap: dividir el
+    // total por el ancho no cuenta el hueco que deja cada salto de línea.
+    let mut lines: u16 = 1;
+    let mut used = 0;
+    for shortcut in spans.chunks(2) {
+        let text: String = shortcut.iter().map(|s| s.content.as_ref()).collect();
+        // El espacio inicial se recorta al empezar la línea; los finales pueden
+        // quedar afuera del ancho.
+        let needed = text.trim_end_matches(' ').chars().count();
+        if used > 0 && used + needed > usable {
+            lines += 1;
+            used = 0;
+        }
+        used += text.chars().count() - usize::from(used == 0);
+    }
+    lines.min(MAX_LINES) + FRAME_ROWS
 }
 
 fn build_spans(app: &App) -> Vec<Span<'static>> {
@@ -192,5 +207,26 @@ mod tests {
         assert_eq!(height_for(&app, 400), 1 + FRAME_ROWS);
         app.toast = Some(("guardado".into(), crate::theme::Status::Ok));
         assert_eq!(height_for(&app, 40), 1 + FRAME_ROWS);
+    }
+
+    /// Mientras la barra no llegue a su tope de líneas tiene que verse el
+    /// último atajo (`Q`), en los dos idiomas.
+    #[test]
+    fn el_ultimo_atajo_se_ve_si_no_se_llega_al_tope() {
+        let mut app = app();
+        for lang in [i18n::Lang::Es, i18n::Lang::En] {
+            app.lang = lang;
+            let quit = format!("Q  {}", i18n::t(lang, Key::HbQuit));
+            for tab in Tab::ALL {
+                app.active_tab = tab;
+                for width in 40..=200 {
+                    if height_for(&app, width) == MAX_LINES + FRAME_ROWS && width < 68 {
+                        continue;
+                    }
+                    let text = rows(&app, width).join("|").replace('\u{a0}', " ");
+                    assert!(text.contains(&quit), "{lang:?} {tab:?} a {width} columnas: {text:?}");
+                }
+            }
+        }
     }
 }
